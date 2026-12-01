@@ -469,7 +469,7 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
     const expiresAt = new Date(Date.now() + 10 * 60_000).toISOString();
     await db.prepare('INSERT INTO setup_codes(code_hash,user_id,workspace_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(hash(raw), req.user.id, workspaceId, expiresAt, now());
     const origin = requestOrigin(req);
-    res.status(201).json({installCommand: linuxInstallCommand(origin, raw), syncCommand: linuxSyncCommand(origin, raw), expiresAt});
+    res.status(201).set('Cache-Control', 'no-store').json({installToken: raw, installCommand: linuxInstallCommand(origin, raw), syncCommand: linuxSyncCommand(origin, raw), expiresAt});
   });
   app.get('/api/installers/linux/:installToken', async (req, res) => {
     const setup: any = await db.prepare('SELECT * FROM setup_codes WHERE code_hash=?').get(hash(req.params.installToken));

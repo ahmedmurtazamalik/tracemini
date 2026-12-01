@@ -237,6 +237,7 @@ describe('approved server workflows', () => {
     expect(installation).not.toHaveProperty('code');
     expect(installation.installCommand).toContain('https://tracemini-eight.vercel.app');
     const token = installToken(installation);
+    expect(installation.installToken).toBe(token);
     const installationIdentity = 'c'.repeat(64);
     const exchange = (await request(app).post('/api/agents/install/exchange').send({installToken: token, machineName: 'member-box', installationId: installationIdentity}).expect(201)).body;
     expect(exchange).toMatchObject({workspaceId: workspace.id, agentId: expect.any(Number), agentToken: expect.any(String)});

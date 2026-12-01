@@ -29,6 +29,7 @@ import {deleteLocalDocument, deriveLocalDocument, documentIdentity, hostedDocume
 import { activitySummary } from "./activity-summary.js";
 import { LogoTrainButton } from "./logo-train.js";
 import type { JourneyData } from "./journey-data.js";
+import { readToolroomHandoff, sendToolroomApproval, type ToolroomHandoff } from "./toolroom-handoff.js";
 import "./style.css";
 import "./refresh.css";
 
@@ -69,7 +70,9 @@ const ReportMarkdown = React.lazy(async () => {
   )};
 });
 const navigate = (path: string) => {
-  history.pushState({}, "", path);
+  // Keep the pending Toolroom request across sign-in and workspace changes.
+  const hash = readToolroomHandoff(location.hash) ? location.hash : "";
+  history.pushState({}, "", path + hash);
   dispatchEvent(new PopStateEvent("popstate"));
 };
 const initialTimezone = () => normalizeTimezone(localStorage.getItem("timezone"));
@@ -201,7 +204,6 @@ function Auth({
       });
       localStorage.token = result.token;
       onLogin(result.token);
-      navigate("/");
     } catch (caught: any) {
       setError(caught.message);
     } finally {
@@ -367,6 +369,57 @@ function useActiveView() {
     return () => { active.current = false; };
   }, []);
   return active;
+}
+
+function ToolroomInstall({ handoff, workspaceId, workspaceName }: { handoff: ToolroomHandoff; workspaceId: number; workspaceName: string }) {
+  const active = useActiveView();
+  const [approval, setApproval] = useState<"pending" | "sent" | null>(null);
+  const [error, setError] = useState("");
+  const hasOpener = Boolean(window.opener && !window.opener.closed);
+  const approve = async () => {
+    if (!hasOpener || approval) return;
+    setApproval("pending");
+    setError("");
+    try {
+      const {installToken} = await request("/agents/installations", {
+        method: "POST",
+        body: JSON.stringify({workspaceId}),
+      });
+      if (!active.current) return;
+      sendToolroomApproval(handoff, installToken, window.opener);
+      setApproval("sent");
+    } catch (caught) {
+      if (!active.current) return;
+      setApproval(null);
+      setError(caught instanceof Error ? caught.message : "Could not connect to Toolroom.");
+    }
+  };
+  return (
+    <div className="page-stack">
+      <div className="page-heading">
+        <h1>Connect TraceMini through Toolroom</h1>
+        <p>Choose a workspace and approve the connection for this Linux device.</p>
+      </div>
+      <section className="card device-detection">
+        <h2>Connect to {workspaceName}</h2>
+        {approval === "sent" ? (
+          <p className="alert success" role="status">Approval sent. Return to Toolroom to finish setup.</p>
+        ) : (
+          <>
+            <p className="muted">Toolroom will install or update the TraceMini CLI and connect this device to this workspace.</p>
+            {error && <p className="alert error" role="alert">{error}</p>}
+            {hasOpener ? (
+              <button className="button primary" disabled={approval === "pending"} onClick={approve}>
+                {approval === "pending" ? <BusyIndicator label="Approving…" /> : "Approve connection"}
+              </button>
+            ) : (
+              <p className="alert error" role="alert">Open TraceMini setup again from Toolroom.</p>
+            )}
+          </>
+        )}
+      </section>
+    </div>
+  );
 }
 
 function Install({ workspaceId, agents, userId, onAgentsChecked }: { workspaceId: number; agents: any[]; userId: number; onAgentsChecked: (agents: any[]) => void }) {
@@ -1828,6 +1881,7 @@ function Reports({ workspaceId, dates, setDates, reports, reload, error, timezon
 }
 
 function App() {
+  const handoff = readToolroomHandoff(location.hash);
   const [token, setToken] = useState(localStorage.token || "");
   const [identityPending, setIdentityPending] = useState(Boolean(localStorage.token));
   const [workspacePending, setWorkspacePending] = useState(false);
@@ -2044,7 +2098,10 @@ function App() {
   if (!token) return (
     <>
       <ThemeToggle theme={theme} onToggle={() => setTheme(nextTheme(theme))} floating />
-      <Auth onLogin={setToken} route={route} />
+      <Auth onLogin={(nextToken) => {
+        setToken(nextToken);
+        navigate(handoff ? "/install" : "/");
+      }} route={route} />
     </>
   );
   if (identityPending) return (
@@ -2057,7 +2114,7 @@ function App() {
   const view = getRouteView(route, workspaceId);
   const openWorkspace = async (preferredId?: number) => {
     const selected = await loadIdentity(preferredId);
-    if (selected) navigate(workspacePath(selected));
+    if (selected) navigate(workspacePath(selected, handoff ? "install" : ""));
   };
   const navItems = [
     { label: "Dashboard", section: "" },
@@ -2086,7 +2143,7 @@ function App() {
             onChange={(event) => {
               const selected = +event.target.value;
               setWorkspaceId(selected);
-              navigate(workspacePath(selected));
+              navigate(workspacePath(selected, handoff ? "install" : ""));
             }}
           >
             <option value={0}>No workspace selected</option>
@@ -2192,6 +2249,8 @@ function App() {
             />
           ) : view === "workspace-required" || !workspaceId ? (
             <WorkspaceRequired openDialog={() => setDialog(true)} />
+          ) : view === "install" && handoff ? (
+            <ToolroomInstall key={workspaceId} handoff={handoff} workspaceId={workspaceId} workspaceName={workspace?.name || "this workspace"} />
           ) : view === "install" ? (
             <Install key={workspaceId} workspaceId={workspaceId} agents={agents} userId={user?.id} onAgentsChecked={(nextAgents) => {
               if (dataWorkspaceId.current === workspaceId) setAgents(nextAgents);
