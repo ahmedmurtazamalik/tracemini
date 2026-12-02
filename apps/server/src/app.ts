@@ -753,14 +753,17 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
       const selected: any = await db.prepare('SELECT * FROM repositories WHERE workspace_id=? AND normalized_remote=?').get(workspaceId, normalized);
       await db.prepare('INSERT INTO local_clones(agent_id,repository_id,local_key,branch,last_seen,head_sha,remote_head_sha) VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent_id,repository_id,local_key) DO UPDATE SET branch=excluded.branch,last_seen=excluded.last_seen,head_sha=excluded.head_sha,remote_head_sha=excluded.remote_head_sha').run(req.agent.id, selected.id, req.body.localKey, req.body.branch || null, now(), req.body.headSha || null, req.body.remoteHeadSha || null);
       await db.prepare('UPDATE repository_candidates SET workspace_id=?,repository_id=?,repository_fingerprint=?,last_seen=?,error=NULL WHERE id=?').run(workspaceId, selected.id, fingerprint, now(), candidate.id);
-      const observed = await db.prepare(`SELECT DISTINCT e.id,e.agent_id,e.type,e.occurred_at,e.data FROM activity_events e
+      await db.prepare(`INSERT INTO activity_event_repositories(event_id,repository_id)
+        SELECT MIN(e.id),?::bigint FROM activity_events e
         JOIN activity_event_repositories aer ON aer.event_id=e.id JOIN repository_candidates c ON c.repository_id=aer.repository_id
-        WHERE c.agent_id=? AND c.local_key=? AND c.repository_fingerprint=? AND c.desired_traced=TRUE`).all(req.agent.id, req.body.localKey, fingerprint);
-      for (const event of observed as any[]) {
-        const duplicate = await db.prepare(`SELECT 1 FROM activity_event_repositories aer JOIN activity_events e ON e.id=aer.event_id
-          WHERE aer.repository_id=? AND e.agent_id=? AND e.type=? AND e.occurred_at=? AND e.data=CAST(? AS JSONB)`).get(selected.id, event.agent_id, event.type, event.occurred_at, JSON.stringify(eventData(event.data)));
-        if (!duplicate) await db.prepare('INSERT INTO activity_event_repositories(event_id,repository_id) VALUES(?,?) ON CONFLICT DO NOTHING').run(event.id, selected.id);
-      }
+        LEFT JOIN (
+          SELECT event.id,event.agent_id,event.type,event.occurred_at,event.data
+          FROM activity_event_repositories link JOIN activity_events event ON event.id=link.event_id
+          WHERE link.repository_id=?
+        ) linked ON linked.agent_id=e.agent_id AND linked.type=e.type AND linked.occurred_at=e.occurred_at AND linked.data=e.data
+        WHERE c.agent_id=? AND c.local_key=? AND c.repository_fingerprint=? AND c.desired_traced=TRUE AND linked.id IS NULL
+        GROUP BY e.agent_id,e.type,e.occurred_at,e.data
+        ON CONFLICT DO NOTHING`).run(selected.id, selected.id, req.agent.id, req.body.localKey, fingerprint);
       return selected;
     });
     if (!repository) return res.status(409).json({error: 'repository must be selected before registration'});

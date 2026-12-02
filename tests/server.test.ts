@@ -640,8 +640,15 @@ if(command==='setup'){const configPath=path.join(os.homedir(),'.tracemini','conf
         expect.objectContaining({local_key: sharedLocalKey, machine_name: 'account-box'}),
       ]);
       await request(app).patch(`/api/workspaces/${workspace.id}/repository-candidates/${candidates[0].id}`).set(auth(member.token)).send({traced: true}).expect(200);
-      const repository = (await request(app).post('/api/repositories/register').set(auth(agent.agentToken)).send({workspaceId: String(workspace.id), localKey: sharedLocalKey, name: workspace.name, remoteUrl: `file:///tmp/workspace-${workspace.id}.git`, identityFingerprint: testFingerprint}).expect(200)).body;
+      const registration = {workspaceId: String(workspace.id), localKey: sharedLocalKey, name: workspace.name, remoteUrl: `file:///tmp/workspace-${workspace.id}.git`, identityFingerprint: testFingerprint};
+      const repository = (await request(app).post('/api/repositories/register').set(auth(agent.agentToken)).send(registration).expect(200)).body;
       repositories.push(repository);
+      if (workspace.id === workspaceB.id) {
+        const linked = db.prepare('SELECT event_id FROM activity_event_repositories WHERE repository_id=?');
+        expect(await linked.all(repository.id)).toHaveLength(1);
+        await request(app).post('/api/repositories/register').set(auth(agent.agentToken)).send(registration).expect(200);
+        expect(await linked.all(repository.id)).toHaveLength(1);
+      }
       await request(app).post('/api/activity').set(auth(agent.agentToken)).send({eventKey: `before-${workspace.id}`, repositoryId: repository.id, localKey: sharedLocalKey, identityFingerprint: testFingerprint, type: 'commit', occurredAt: new Date().toISOString()}).expect(201);
     }
     expect((await db.prepare('SELECT COUNT(*)::INTEGER count FROM local_clones WHERE agent_id=? AND local_key=?').get(agent.agentId, sharedLocalKey) as any).count).toBe(2);
