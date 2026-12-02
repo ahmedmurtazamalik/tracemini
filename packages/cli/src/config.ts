@@ -3,7 +3,7 @@ export type Clone={path:string;workspaceId?:number;repositoryId:number;normalize
 export type WatchedRoot={path:string;workspaceId:number};
 export type LocalDocument={localId:string;workspaceId:number;displayName:string;format:'pdf'|'pptx'|'md'|'txt';mediaType:string;byteSize:number;sha256?:string;pageOrSlideCount:number;consentedAt:string;metadata:Record<string,unknown>};
 export type Config={serverUrl:string;userToken?:string;agentToken?:string;agentId?:number;workspaceId?:number;watchedPaths:string[];watchedRoots?:WatchedRoot[];clones:Clone[];documents?:LocalDocument[];reporter:'codex'|'hermes';pollMs:number};
-export type Queued={eventKey:string;workspaceId?:number;repositoryId:number;localKey?:string;identityFingerprint?:string;type:string;occurredAt:string;data:Record<string,unknown>;attempts:number;nextAttempt:number;claimId?:string;claimedAt?:number};
+export type Queued={eventKey:string;workspaceId?:number;repositoryId:number;localKey?:string;identityFingerprint?:string;type:string;occurredAt:string;data:Record<string,unknown>;attempts:number;nextAttempt:number;claimId?:string;claimedAt?:number;uploadBlocked?:'payload-too-large'};
 export const stateDir=()=>process.env.TRACEMINI_HOME||path.join(os.homedir(),'.tracemini');
 const file=(n:string)=>path.join(stateDir(),n);const defaults=():Config=>({serverUrl:'http://localhost:3000',watchedPaths:[],watchedRoots:[],clones:[],documents:[],reporter:'codex',pollMs:60000});
 function readStored():Partial<Config>{try{return JSON.parse(fs.readFileSync(file('config.json'),'utf8'))}catch{return {}}}
