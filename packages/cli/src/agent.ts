@@ -2,11 +2,20 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import {ApiError, api} from './api.js';
-import {type Config, type Queued, enqueue, loadConfig, loadQueue, saveConfig, eventKey, updateConfig, mutateCurrentBinding, mutateCurrentQueue, mutateQueue} from './config.js';
+import {type Config, type Queued, enqueue, loadConfig, loadQueue, saveConfig, commitEventKey, eventKey, updateConfig, mutateCurrentBinding, mutateCurrentQueue, mutateQueue} from './config.js';
 import {commitHistory, commitHistoryAfterHeads, confirmPush, discover, git, historyHeads, inspectRepo, installHooks, uninstallHooks, normalizeRemote, observeRepositoryState, readRepositoryState, repositoryFingerprint, stagedData} from './git.js';
 import {CodexRunner, HermesRunner} from './runner.js';
 import {startDocumentLoopbackServer} from './document-loopback.js';
 import {sendScheduledNexusReport} from './nexus.js';
+
+async function retrySelectionRequest<T>(request: () => Promise<T>): Promise<T> {
+  try { return await request(); }
+  catch (error) {
+    if (!(error instanceof TypeError) && !(error instanceof ApiError && (error.status === 408 || error.status === 429 || error.status >= 500))) throw error;
+    await new Promise(resolve => setTimeout(resolve, 500));
+    return request();
+  }
+}
 
 async function uploadActivity(config: Config, event: Pick<Queued, 'eventKey' | 'repositoryId' | 'localKey' | 'identityFingerprint' | 'type' | 'occurredAt' | 'data'>) {
   // Older servers accept up to 512 KiB. Keep totals and Git identifiers if the file list is too large.
@@ -28,7 +37,7 @@ export async function flush(config: Config) {
   const leaseMs = Number.isFinite(configuredLease) ? Math.max(1_000, configuredLease) : 60_000;
   const queue = mutateCurrentQueue(config, current => current.filter(event => {
     const claimExpired = !event.claimId || !event.claimedAt || event.claimedAt <= claimedAt - leaseMs;
-    if (event.uploadBlocked || event.nextAttempt > claimedAt || !claimExpired) return false;
+    if (event.acknowledgedAt != null || event.uploadBlocked || event.nextAttempt > claimedAt || !claimExpired) return false;
     event.claimId = claimId;
     event.claimedAt = claimedAt;
     return true;
@@ -48,7 +57,16 @@ export async function flush(config: Config) {
     try {
       await uploadActivity(config, event);
       sent++;
-      mutateCurrentQueue(config, current => { const index = current.findIndex(item => item.eventKey === event.eventKey && item.claimId === claimId); if (index >= 0) current.splice(index, 1); });
+      mutateCurrentQueue(config, current => {
+        const pending = current.find(item => item.eventKey === event.eventKey && item.claimId === claimId);
+        if (!pending) return;
+        // Retain the key briefly so a hook or history replay cannot requeue an acknowledged event.
+        pending.acknowledgedAt = Date.now();
+        pending.nextAttempt = Number.MAX_SAFE_INTEGER;
+        pending.data = {};
+        delete pending.claimId;
+        delete pending.claimedAt;
+      });
     } catch (error) {
       const oversized = error instanceof ApiError && error.status === 413;
       const retained = mutateCurrentQueue(config, current => {
@@ -152,16 +170,21 @@ export async function traceRepository(config: Config, repoPath: string, workspac
     throw new Error('repository identity changed during activation');
   };
   try {
-    const repository = await api<any>(config, '/api/repositories/register', {method: 'POST', body: JSON.stringify({workspaceId: String(workspaceId), name: info.name, remoteUrl: registrationRemoteUrl, localKey: info.path, branch: info.branch, headSha: info.headSha, remoteHeadSha: info.remoteHeadSha, identityFingerprint: fingerprint})});
+    const repository = await retrySelectionRequest(() => {
+      assertIdentity();
+      return api<any>(config, '/api/repositories/register', {method: 'POST', body: JSON.stringify({workspaceId: String(workspaceId), name: info.name, remoteUrl: registrationRemoteUrl, localKey: info.path, branch: info.branch, headSha: info.headSha, remoteHeadSha: info.remoteHeadSha, identityFingerprint: fingerprint})});
+    });
     assertIdentity();
     const existing = config.clones.find(clone => clone.path === info.path && clone.workspaceId === workspaceId && clone.repositoryId === repository.id);
     const currentHistoryHeads = historyHeads(info.path);
     const incrementalHistory = existing?.historyHeads?.length ? commitHistoryAfterHeads(info.path, existing.historyHeads) : undefined;
     const history = incrementalHistory ?? commitHistory(info.path, new Date(Date.parse(scanStartedAt) - 90 * 24 * 60 * 60_000).toISOString(), scanStartedAt);
     for (const data of history) {
-      assertIdentity();
-      await uploadActivity(config, {
-        eventKey: eventKey(['commit-history', config.agentId, fingerprint, data.commitSha]), repositoryId: repository.id, localKey: info.path, identityFingerprint: fingerprint, type: 'commit', occurredAt: data.commitTimestamp, data: {...data, importedFromHistory: true},
+      await retrySelectionRequest(() => {
+        assertIdentity();
+        return uploadActivity(config, {
+          eventKey: commitEventKey(config.agentId, fingerprint, data.commitSha), repositoryId: repository.id, localKey: info.path, identityFingerprint: fingerprint, type: 'commit', occurredAt: data.commitTimestamp, data: {...data, importedFromHistory: true},
+        });
       });
       assertIdentity();
     }
@@ -316,6 +339,14 @@ export async function processRepositorySelections(config: Config, indexState?: M
     const binding: Config = {...config};
     let bindingLost = false;
     const target = String(selection.local_key);
+    const selectionWorkspaceId = Number(selection.workspace_id);
+    const selectionId = Number(selection.id);
+    const revision = Number(selection.revision);
+    const endpoint = `/api/agents/repository-selections/${selectionId}`;
+    const desiredTraced = Boolean(selection.desired_traced);
+    const complete = (traced: boolean, error?: string) => retrySelectionRequest(() => api(binding, `${endpoint}/complete`, {
+      method: 'POST', body: JSON.stringify({traced, desiredTraced, revision, error}),
+    }));
     const cleanupUnregisteredHook = () => {
       updateConfig(current => {
         if (!current.clones.some(clone => clone.path === target)) {
@@ -327,27 +358,33 @@ export async function processRepositorySelections(config: Config, indexState?: M
       });
     };
     try {
-      await api(binding, `/api/agents/repository-selections/${selection.id}/claim`, {method: 'POST', body: JSON.stringify({revision: Number(selection.revision), desiredTraced: selection.desired_traced})});
-      const selectionWorkspaceId = Number(selection.workspace_id);
-      if (selection.desired_traced) {
+      try {
+        await retrySelectionRequest(() => api(binding, `${endpoint}/claim`, {method: 'POST', body: JSON.stringify({revision, desiredTraced})}));
+      } catch (error) {
+        if (error instanceof ApiError && error.status === 409) continue;
+        throw error;
+      }
+      if (desiredTraced) {
         const current = verifyRepositorySelection(binding, selection, undefined, selectionWorkspaceId);
-        await traceRepository(binding, current.path, selectionWorkspaceId);
-        const clone = binding.clones.find(candidate => candidate.path === target && candidate.workspaceId === selectionWorkspaceId);
-        if (!clone) throw new Error('repository registration did not persist locally');
-        if (!mutateCurrentBinding(binding, currentConfig => {
-          currentConfig.clones = [...currentConfig.clones.filter(candidate => !(candidate.path === target && candidate.workspaceId === selectionWorkspaceId)), clone];
-        })) {
-          bindingLost = true;
-          cleanupUnregisteredHook();
-          Object.assign(config, loadConfig());
-          throw new Error('device binding changed during repository activation');
-        }
-        Object.assign(config, binding);
-        const finalIdentity = verifyRepositorySelection(binding, selection, undefined, selectionWorkspaceId);
-        const finalFingerprint = repositoryFingerprint(finalIdentity.path);
-        const persistedClone = binding.clones.find(candidate => candidate.path === target && candidate.workspaceId === selectionWorkspaceId);
-        if (!persistedClone?.repositoryFingerprint || persistedClone.repositoryFingerprint !== finalFingerprint) {
-          throw new Error('repository identity changed after activation; wait for the next scan');
+        const fingerprint = repositoryFingerprint(current.path);
+        const applied = binding.clones.some(clone => clone.path === target && clone.workspaceId === selectionWorkspaceId
+          && clone.repositoryFingerprint === fingerprint && clone.selection?.id === selectionId && clone.selection.revision === revision);
+        if (!applied) {
+          await traceRepository(binding, current.path, selectionWorkspaceId);
+          const clone = binding.clones.find(candidate => candidate.path === target && candidate.workspaceId === selectionWorkspaceId);
+          const finalIdentity = verifyRepositorySelection(binding, selection, undefined, selectionWorkspaceId);
+          if (!clone?.repositoryFingerprint || clone.repositoryFingerprint !== repositoryFingerprint(finalIdentity.path)) {
+            throw new Error('repository identity changed after activation; wait for the next scan');
+          }
+          if (!mutateCurrentBinding(binding, currentConfig => {
+            currentConfig.clones = [...currentConfig.clones.filter(candidate => !(candidate.path === target && candidate.workspaceId === selectionWorkspaceId)), {...clone, selection: {id: selectionId, revision}}];
+          })) {
+            bindingLost = true;
+            cleanupUnregisteredHook();
+            Object.assign(config, loadConfig());
+            throw new Error('device binding changed during repository activation');
+          }
+          Object.assign(config, binding);
         }
       } else {
         const removedClone = binding.clones.find(clone => clone.path === target && clone.workspaceId === selectionWorkspaceId);
@@ -370,10 +407,8 @@ export async function processRepositorySelections(config: Config, indexState?: M
           queue.splice(0, queue.length, ...retained);
         });
       }
-      await api(binding, `/api/agents/repository-selections/${selection.id}/complete`, {method: 'POST', body: JSON.stringify({traced: selection.desired_traced, desiredTraced: selection.desired_traced, revision: Number(selection.revision)})});
     } catch (error: any) {
       if (!bindingLost && selection.desired_traced && !selection.traced) {
-        const selectionWorkspaceId = Number(selection.workspace_id);
         if (mutateCurrentBinding(binding, currentConfig => {
           currentConfig.clones = currentConfig.clones.filter(clone => !(clone.path === target && clone.workspaceId === selectionWorkspaceId));
           if (!currentConfig.clones.some(clone => clone.path === target)) {
@@ -387,9 +422,12 @@ export async function processRepositorySelections(config: Config, indexState?: M
         }
       }
       if (!bindingLost) {
-        try { await api(binding, `/api/agents/repository-selections/${selection.id}/complete`, {method: 'POST', body: JSON.stringify({traced: Boolean(selection.traced), desiredTraced: selection.desired_traced, revision: Number(selection.revision), error: String(error.message || error).slice(0, 2000)})}); } catch {}
+        try { await complete(Boolean(selection.traced), String(error.message || error).slice(0, 2000)); } catch {}
       }
+      continue;
     }
+    // If the reply is lost, the next sync acknowledges the locally applied selection.
+    try { await complete(desiredTraced); } catch {}
   }
 }
 
@@ -675,7 +713,7 @@ export async function tick(config: Config, indexState: Map<string, {mtime: numbe
         const commits = commitHistoryAfterHeads(clone.path, clone.historyHeads) || [];
         const currentHeads = historyHeads(clone.path);
         for (const data of commits) {
-          if (!enqueue(config, {eventKey: eventKey(['commit-history', config.agentId, afterReadFingerprint, data.commitSha]), workspaceId: clone.workspaceId, repositoryId: clone.repositoryId, localKey: clone.path, identityFingerprint: afterReadFingerprint, type: 'commit', occurredAt: data.commitTimestamp, data: {...data, importedFromHistory: true}, attempts: 0, nextAttempt: 0})) {
+          if (!enqueue(config, {eventKey: commitEventKey(config.agentId, afterReadFingerprint, data.commitSha), workspaceId: clone.workspaceId, repositoryId: clone.repositoryId, localKey: clone.path, identityFingerprint: afterReadFingerprint, type: 'commit', occurredAt: data.commitTimestamp, data: {...data, importedFromHistory: true}, attempts: 0, nextAttempt: 0})) {
             throw new Error('repository commit recovery could not be queued');
           }
         }

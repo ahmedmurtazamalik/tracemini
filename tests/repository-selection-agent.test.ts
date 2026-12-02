@@ -151,6 +151,34 @@ describe('device repository selection', () => {
     expect(loadConfig().clones).toEqual([expect.objectContaining({path: repo, workspaceId: 2, repositoryId: 77})]);
   });
 
+  it('acknowledges a saved activation after a restart without registering or uploading history again', async () => {
+    temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'tracemini-selection-ack-'));
+    process.env.TRACEMINI_HOME = path.join(temporary, 'state');
+    const repo = createRepo(temporary, 'selected');
+    const normalizedRemote = normalizeRemote(`local-device-1:${repo}`);
+    const config: Config = {serverUrl: 'https://trace.example', agentToken: 'device-token', agentId: 1, workspaceId: 2, watchedPaths: [temporary], clones: [], reporter: 'hermes', pollMs: 60000};
+    saveConfig(config, {replaceCollections: true});
+    const selection = {id: 9, workspace_id: 2, revision: 3, local_key: repo, normalized_remote: normalizedRemote, repository_fingerprint: repositoryFingerprint(repo), desired_traced: true, traced: false};
+    const calls: string[] = [];
+    let completeAttempts = 0;
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const route = new URL(url).pathname;
+      calls.push(route);
+      if (route === '/api/repositories/register') return Response.json({id: 77, name: 'selected', normalized_remote: normalizedRemote});
+      if (route.endsWith('/complete') && ++completeAttempts <= 2) return Response.json({error: 'temporarily unavailable'}, {status: 503});
+      return Response.json({ok: true});
+    }));
+
+    await processRepositorySelections(config, undefined, [selection]);
+    expect(completeAttempts).toBe(2);
+    expect(loadConfig().clones).toEqual([expect.objectContaining({repositoryId: 77, selection: {id: 9, revision: 3}})]);
+    await processRepositorySelections(loadConfig(), undefined, [selection]);
+
+    expect(completeAttempts).toBe(3);
+    expect(calls.filter(route => route === '/api/repositories/register')).toHaveLength(1);
+    expect(calls.filter(route => route === '/api/activity')).toHaveLength(1);
+  });
+
   it.each(['success', 'failure'] as const)('does not let a stale repository-selection %s continuation alter a rebound device', async outcome => {
     temporary = fs.mkdtempSync(path.join(os.tmpdir(), `tracemini-stale-selection-${outcome}-`));
     process.env.TRACEMINI_HOME = path.join(temporary, 'state');
@@ -444,10 +472,16 @@ describe('device repository selection', () => {
     const clone = {path: '/clone/selected', workspaceId: 1, repositoryId: 7, normalizedRemote: 'example/repo', name: 'repo', repositoryFingerprint: 'a'.repeat(64)};
     const config: Config = {serverUrl: 'https://trace.example', agentToken: 'device-token', workspaceId: 1, watchedPaths: [], clones: [clone], reporter: 'hermes', pollMs: 2000};
     saveConfig(config, {replaceCollections: true});
-    saveQueue([{eventKey: 'crashed', repositoryId: 7, localKey: clone.path, identityFingerprint: clone.repositoryFingerprint, type: 'commit', occurredAt: new Date().toISOString(), data: {}, attempts: 0, nextAttempt: 0, claimId: 'dead-process', claimedAt: Date.now() - 2000}]);
-    vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ok: true}), {status: 201})));
+    const event = {eventKey: 'crashed', workspaceId: 1, repositoryId: 7, localKey: clone.path, identityFingerprint: clone.repositoryFingerprint, type: 'branch', occurredAt: new Date().toISOString(), data: {branch: 'main'}, attempts: 0, nextAttempt: 0};
+    saveQueue([{...event, claimId: 'dead-process', claimedAt: Date.now() - 2000}]);
+    const upload = vi.fn(async () => Response.json({accepted: false}));
+    vi.stubGlobal('fetch', upload);
     expect(await flush(config)).toEqual({sent: 1, pending: 0});
     expect(loadQueue()).toEqual([]);
+    const restarted = loadConfig();
+    expect(enqueue(restarted, event)).toBe(true);
+    expect(await flush(restarted)).toEqual({sent: 0, pending: 0});
+    expect(upload).toHaveBeenCalledTimes(1);
   });
 
   it('sends compact activity and keeps unrecoverable oversized uploads out of the retry loop', async () => {
