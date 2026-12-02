@@ -103,6 +103,8 @@ export function requestOrigin(req: Request, hosted = Boolean(process.env.VERCEL)
 export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slackNotifier = sendSlackReport) {
   const app = express();
   app.set('trust proxy', 1);
+  // Existing agents may already have larger activity events queued.
+  app.post('/api/activity', express.json({limit: '1mb'}));
   app.use(express.json({limit: '512kb'}));
   registerMonitoring(app, db);
 
@@ -1245,6 +1247,7 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
     });
   }
   app.use((error: any, _req: Request, res: Response, _next: NextFunction) => {
+    if (error?.type === 'entity.too.large') return res.status(413).json({error: 'request body too large'});
     console.error(error);
     const databaseBusy = error?.code === 'EMAXCONNSESSION' || /max clients reached in session mode/i.test(error?.message || '');
     if (databaseBusy) return res.status(503).set('retry-after', '5').json({error: 'TraceMini database is temporarily busy. Please retry in a few seconds.'});

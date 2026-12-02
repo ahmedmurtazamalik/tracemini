@@ -450,6 +450,36 @@ describe('device repository selection', () => {
     expect(loadQueue()).toEqual([]);
   });
 
+  it('sends compact activity and keeps unrecoverable oversized uploads out of the retry loop', async () => {
+    temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'tracemini-oversized-activity-'));
+    process.env.TRACEMINI_HOME = temporary;
+    const clone = {path: '/clone/selected', workspaceId: 1, repositoryId: 7, normalizedRemote: 'example/repo', name: 'repo', repositoryFingerprint: 'a'.repeat(64)};
+    const config: Config = {serverUrl: 'https://trace.example', agentToken: 'device-token', workspaceId: 1, watchedPaths: [], clones: [clone], reporter: 'hermes', pollMs: 2000};
+    saveConfig(config, {replaceCollections: true});
+    const base = {workspaceId: 1, repositoryId: 7, localKey: clone.path, identityFingerprint: clone.repositoryFingerprint, type: 'commit', occurredAt: new Date().toISOString(), attempts: 0, nextAttempt: 0};
+    const changedFiles = Array.from({length: 4_000}, (_, index) => `src/${'編'.repeat(48)}/${index}.ts`);
+    const largeField = '編'.repeat(180_000);
+    saveQueue([
+      {...base, eventKey: 'compact', data: {changedFiles, filesChanged: changedFiles.length, commitSha: 'abc'}},
+      {...base, eventKey: 'too-big-locally', data: {message: largeField}},
+      {...base, eventKey: 'rejected-by-server', data: {message: 'normal-sized upload'}},
+    ]);
+    const upload = vi.fn(async (_url: string, options: RequestInit) => new Response('{}', {status: JSON.parse(String(options.body)).eventKey === 'compact' ? 201 : 413}));
+    vi.stubGlobal('fetch', upload);
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    expect(await flush(config)).toEqual({sent: 1, pending: 2});
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(JSON.parse(String(upload.mock.calls[0][1].body)).data).toEqual({filesChanged: changedFiles.length, commitSha: 'abc'});
+    expect(loadQueue()).toMatchObject([
+      {eventKey: 'too-big-locally', uploadBlocked: 'payload-too-large', data: {message: largeField}},
+      {eventKey: 'rejected-by-server', uploadBlocked: 'payload-too-large'},
+    ]);
+    expect(await flush(config)).toEqual({sent: 0, pending: 2});
+    expect(upload).toHaveBeenCalledTimes(2);
+    expect(log).toHaveBeenCalledTimes(2);
+  });
+
   it('fails closed when a selected repository path is replaced', async () => {
     temporary = fs.mkdtempSync(path.join(os.tmpdir(), 'tracemini-replaced-repo-'));
     process.env.TRACEMINI_HOME = path.join(temporary, 'state');

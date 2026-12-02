@@ -1,12 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import {api} from './api.js';
-import {type Config, enqueue, loadConfig, loadQueue, saveConfig, eventKey, updateConfig, mutateCurrentBinding, mutateCurrentQueue, mutateQueue} from './config.js';
+import {ApiError, api} from './api.js';
+import {type Config, type Queued, enqueue, loadConfig, loadQueue, saveConfig, eventKey, updateConfig, mutateCurrentBinding, mutateCurrentQueue, mutateQueue} from './config.js';
 import {commitHistory, commitHistoryAfterHeads, confirmPush, discover, git, historyHeads, inspectRepo, installHooks, uninstallHooks, normalizeRemote, observeRepositoryState, readRepositoryState, repositoryFingerprint, stagedData} from './git.js';
 import {CodexRunner, HermesRunner} from './runner.js';
 import {startDocumentLoopbackServer} from './document-loopback.js';
 import {sendScheduledNexusReport} from './nexus.js';
+
+async function uploadActivity(config: Config, event: Pick<Queued, 'eventKey' | 'repositoryId' | 'localKey' | 'identityFingerprint' | 'type' | 'occurredAt' | 'data'>) {
+  // Older servers accept up to 512 KiB. Keep totals and Git identifiers if the file list is too large.
+  const maxBytes = 512 * 1024;
+  let body = JSON.stringify(event);
+  if (Buffer.byteLength(body) > maxBytes && Array.isArray(event.data.changedFiles)) {
+    const data = {...event.data};
+    delete data.changedFiles;
+    body = JSON.stringify({...event, data});
+  }
+  if (Buffer.byteLength(body) > maxBytes) throw new ApiError(413, 'activity event exceeds 512 KiB');
+  await api(config, '/api/activity', {method: 'POST', body});
+}
 
 export async function flush(config: Config) {
   const claimId = crypto.randomUUID();
@@ -15,7 +28,7 @@ export async function flush(config: Config) {
   const leaseMs = Number.isFinite(configuredLease) ? Math.max(1_000, configuredLease) : 60_000;
   const queue = mutateCurrentQueue(config, current => current.filter(event => {
     const claimExpired = !event.claimId || !event.claimedAt || event.claimedAt <= claimedAt - leaseMs;
-    if (event.nextAttempt > claimedAt || !claimExpired) return false;
+    if (event.uploadBlocked || event.nextAttempt > claimedAt || !claimExpired) return false;
     event.claimId = claimId;
     event.claimedAt = claimedAt;
     return true;
@@ -33,18 +46,24 @@ export async function flush(config: Config) {
       continue;
     }
     try {
-      await api(config, '/api/activity', {method: 'POST', body: JSON.stringify(event)});
+      await uploadActivity(config, event);
       sent++;
       mutateCurrentQueue(config, current => { const index = current.findIndex(item => item.eventKey === event.eventKey && item.claimId === claimId); if (index >= 0) current.splice(index, 1); });
-    } catch {
-      mutateCurrentQueue(config, current => {
+    } catch (error) {
+      const oversized = error instanceof ApiError && error.status === 413;
+      const retained = mutateCurrentQueue(config, current => {
         const pending = current.find(item => item.eventKey === event.eventKey && item.claimId === claimId);
         if (!pending) return;
-        pending.attempts++;
-        pending.nextAttempt = Date.now() + Math.min(60_000, 1000 * 2 ** pending.attempts);
+        if (oversized) pending.uploadBlocked = 'payload-too-large';
+        else {
+          pending.attempts++;
+          pending.nextAttempt = Date.now() + Math.min(60_000, 1000 * 2 ** pending.attempts);
+        }
         delete pending.claimId;
         delete pending.claimedAt;
+        return true;
       });
+      if (oversized && retained) console.error(`TraceMini kept activity event ${event.eventKey} in the local queue and stopped retrying it because the upload was too large.`);
     }
   }
   return {sent, pending: loadQueue().length};
@@ -141,9 +160,9 @@ export async function traceRepository(config: Config, repoPath: string, workspac
     const history = incrementalHistory ?? commitHistory(info.path, new Date(Date.parse(scanStartedAt) - 90 * 24 * 60 * 60_000).toISOString(), scanStartedAt);
     for (const data of history) {
       assertIdentity();
-      await api(config, '/api/activity', {method: 'POST', body: JSON.stringify({
+      await uploadActivity(config, {
         eventKey: eventKey(['commit-history', config.agentId, fingerprint, data.commitSha]), repositoryId: repository.id, localKey: info.path, identityFingerprint: fingerprint, type: 'commit', occurredAt: data.commitTimestamp, data: {...data, importedFromHistory: true},
-      })});
+      });
       assertIdentity();
     }
     assertIdentity();

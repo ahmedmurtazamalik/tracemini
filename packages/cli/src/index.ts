@@ -150,7 +150,8 @@ async function main() {
   if (command === 'repositories') { console.table(config.clones); return; }
   if (command === 'status') {
     const status = await api<any>(config, '/api/agents/status');
-    console.log(JSON.stringify({...status, server: config.serverUrl, workspaceId: config.workspaceId, watchedPaths: config.watchedPaths, clones: config.clones.length, queued: loadQueue().length}, null, 2));
+    const queue = loadQueue();
+    console.log(JSON.stringify({...status, server: config.serverUrl, workspaceId: config.workspaceId, watchedPaths: config.watchedPaths, clones: config.clones.length, queued: queue.length, blockedUploads: queue.filter(event => event.uploadBlocked).length}, null, 2));
     return;
   }
   if (command === 'event') {
