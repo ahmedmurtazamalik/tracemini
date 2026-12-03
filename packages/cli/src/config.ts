@@ -1,9 +1,9 @@
 import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import crypto from 'node:crypto';
-export type Clone={path:string;workspaceId?:number;repositoryId:number;normalizedRemote:string;name:string;branch?:string;headSha?:string;remoteHeadSha?:string;historyHeads?:string[];repositoryFingerprint?:string};
+export type Clone={path:string;workspaceId?:number;repositoryId:number;normalizedRemote:string;name:string;branch?:string;headSha?:string;remoteHeadSha?:string;historyHeads?:string[];repositoryFingerprint?:string;selection?:{id:number;revision:number}};
 export type WatchedRoot={path:string;workspaceId:number};
 export type LocalDocument={localId:string;workspaceId:number;displayName:string;format:'pdf'|'pptx'|'md'|'txt';mediaType:string;byteSize:number;sha256?:string;pageOrSlideCount:number;consentedAt:string;metadata:Record<string,unknown>};
 export type Config={serverUrl:string;userToken?:string;agentToken?:string;agentId?:number;workspaceId?:number;watchedPaths:string[];watchedRoots?:WatchedRoot[];clones:Clone[];documents?:LocalDocument[];reporter:'codex'|'hermes';pollMs:number};
-export type Queued={eventKey:string;workspaceId?:number;repositoryId:number;localKey?:string;identityFingerprint?:string;type:string;occurredAt:string;data:Record<string,unknown>;attempts:number;nextAttempt:number;claimId?:string;claimedAt?:number;uploadBlocked?:'payload-too-large'};
+export type Queued={eventKey:string;workspaceId?:number;repositoryId:number;localKey?:string;identityFingerprint?:string;type:string;occurredAt:string;data:Record<string,unknown>;attempts:number;nextAttempt:number;claimId?:string;claimedAt?:number;uploadBlocked?:'payload-too-large';acknowledgedAt?:number};
 export const stateDir=()=>process.env.TRACEMINI_HOME||path.join(os.homedir(),'.tracemini');
 const file=(n:string)=>path.join(stateDir(),n);const defaults=():Config=>({serverUrl:'http://localhost:3000',watchedPaths:[],watchedRoots:[],clones:[],documents:[],reporter:'codex',pollMs:60000});
 function readStored():Partial<Config>{try{return JSON.parse(fs.readFileSync(file('config.json'),'utf8'))}catch{return {}}}
@@ -96,9 +96,10 @@ export function saveConfig(c:Config, options:{preserveCurrentScalars?:boolean;re
   writeConfig(merged);
   });
 }
-export function loadQueue():Queued[]{try{
+function readQueue():Queued[]{try{
   const config=hydrate(readStored());
-  return JSON.parse(fs.readFileSync(file('queue.json'),'utf8')).map((event:Queued)=>{
+  const receiptCutoff=Date.now()-24*60*60_000;
+  return (JSON.parse(fs.readFileSync(file('queue.json'),'utf8')) as Queued[]).filter(event=>event.acknowledgedAt==null||event.acknowledgedAt>=receiptCutoff).map(event=>{
     if(event.workspaceId!=null)return event;
     const candidates=config.clones.filter(clone=>
       event.localKey===clone.path&&event.repositoryId===clone.repositoryId&&
@@ -108,14 +109,18 @@ export function loadQueue():Queued[]{try{
     return workspaceIds.length===1?{...event,workspaceId:workspaceIds[0]}:event;
   });
 }catch{return[]}}
+export const loadQueue=()=>readQueue().filter(event=>event.acknowledgedAt==null);
+function writeQueue(queue:Queued[]){
+  const target=file('queue.json');
+  const temporary=`${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+  fs.writeFileSync(temporary,JSON.stringify(queue,null,2),{mode:0o600});
+  fs.renameSync(temporary,target);
+}
 export function saveQueue(q:Queued[], binding?:Config){
   fs.mkdirSync(stateDir(),{recursive:true,mode:0o700});
   return withConfigLock(()=>{
     if(binding&&!sameBinding(binding,readStored()))return false;
-    const target=file('queue.json');
-    const temporary=`${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    fs.writeFileSync(temporary,JSON.stringify(q,null,2),{mode:0o600});
-    fs.renameSync(temporary,target);
+    writeQueue(q);
     return true;
   });
 }
@@ -132,12 +137,9 @@ export function updateConfig(operation:(current:Config)=>Config|void):Config{
 export function mutateQueue<T>(operation:(queue:Queued[])=>T):T{
   fs.mkdirSync(stateDir(),{recursive:true,mode:0o700});
   return withConfigLock(()=>{
-    const queue=loadQueue();
+    const queue=readQueue();
     const result=operation(queue);
-    const target=file('queue.json');
-    const temporary=`${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    fs.writeFileSync(temporary,JSON.stringify(queue,null,2),{mode:0o600});
-    fs.renameSync(temporary,target);
+    writeQueue(queue);
     return result;
   });
 }
@@ -145,12 +147,9 @@ export function mutateCurrentQueue<T>(binding:Config,operation:(queue:Queued[])=
   fs.mkdirSync(stateDir(),{recursive:true,mode:0o700});
   return withConfigLock(()=>{
     if(!sameBinding(binding,readStored()))return undefined;
-    const queue=loadQueue();
+    const queue=readQueue();
     const result=operation(queue);
-    const target=file('queue.json');
-    const temporary=`${target}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
-    fs.writeFileSync(temporary,JSON.stringify(queue,null,2),{mode:0o600});
-    fs.renameSync(temporary,target);
+    writeQueue(queue);
     return result;
   });
 }
@@ -163,3 +162,4 @@ export function enqueue(binding:Config,event:Queued):boolean{
   })??false;
 }
 export const eventKey=(parts:unknown[])=>crypto.createHash('sha256').update(JSON.stringify(parts)).digest('hex');
+export const commitEventKey=(agentId:number|undefined,fingerprint:string,sha:string)=>eventKey(['commit-history',agentId,fingerprint,sha]);

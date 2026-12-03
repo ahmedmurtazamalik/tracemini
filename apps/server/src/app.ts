@@ -149,6 +149,9 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
   };
   const membership = async (userId: number, workspaceId: number) => await db.prepare('SELECT * FROM workspace_members WHERE user_id=? AND workspace_id=?').get(userId, workspaceId) as any;
   const agentWorkspaceIds = async (userId: number) => (await db.prepare('SELECT workspace_id FROM workspace_members WHERE user_id=? ORDER BY workspace_id').all(userId)).map((row: any) => Number(row.workspace_id));
+  const pendingRepositorySelections = (agent: {user_id: number; id: number}) => db.prepare(`SELECT c.id,c.workspace_id,c.local_key,c.name,c.remote_url,c.normalized_remote,c.branch,c.traced,c.desired_traced,c.revision,c.repository_fingerprint
+    FROM repository_candidates c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=?
+    WHERE c.agent_id=? AND c.desired_traced<>c.traced AND c.error IS NULL ORDER BY c.id`).all(agent.user_id, agent.id);
   const agentStatus = async (agent: any) => ({id: agent.id, userId: agent.user_id, workspaceId: agent.workspace_id, workspaceIds: await agentWorkspaceIds(agent.user_id), machineName: agent.machine_name, lastSeen: agent.last_seen});
   const repositoriesForObservation = (agentId: number, localKey: string, fingerprint: string) => db.prepare(`SELECT DISTINCT r.id,r.workspace_id FROM repository_candidates c
     JOIN repositories r ON r.id=c.repository_id JOIN workspace_members wm ON wm.workspace_id=c.workspace_id
@@ -574,7 +577,7 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
       agentWorkspaceIds(req.agent.user_id),
       pendingReportJobs(db, req.agent),
       db.prepare("SELECT id,workspace_id,status,created_at FROM refresh_requests WHERE agent_id=? AND status='queued' AND workspace_id IN (SELECT workspace_id FROM workspace_members WHERE user_id=?) ORDER BY id LIMIT 1").all(req.agent.id, req.agent.user_id),
-      db.prepare('SELECT c.id,c.workspace_id,c.local_key,c.name,c.remote_url,c.normalized_remote,c.branch,c.traced,c.desired_traced,c.revision,c.repository_fingerprint FROM repository_candidates c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=? WHERE c.agent_id=? AND c.desired_traced<>c.traced ORDER BY c.id').all(req.agent.user_id, req.agent.id),
+      pendingRepositorySelections(req.agent),
       db.prepare("SELECT * FROM pending_pushes WHERE agent_id=? AND status='pending' AND (next_check_at IS NULL OR next_check_at<=?) ORDER BY id LIMIT 10").all(req.agent.id, now()),
     ]);
     res.json({workspaceIds, jobs, refreshRequests, repositorySelections, pushes});
@@ -682,13 +685,12 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
     res.json({ok: true});
   });
   app.get('/api/agents/repository-selections', agentAuth, async (req: Authed, res) => {
-    const rows = await db.prepare('SELECT c.id,c.workspace_id,c.local_key,c.name,c.remote_url,c.normalized_remote,c.branch,c.traced,c.desired_traced,c.revision,c.repository_fingerprint FROM repository_candidates c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=? WHERE c.agent_id=? AND c.desired_traced<>c.traced ORDER BY c.id').all(req.agent.user_id, req.agent.id);
-    res.json(rows);
+    res.json(await pendingRepositorySelections(req.agent));
   });
   app.post('/api/agents/repository-selections/:candidateId/claim', agentAuth, async (req: Authed, res) => {
     const revision = Number(req.body.revision);
     if (!Number.isInteger(revision) || typeof req.body.desiredTraced !== 'boolean') return res.status(400).json({error: 'revision and desiredTraced required'});
-    const candidate = await db.prepare('SELECT 1 FROM repository_candidates c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=? WHERE c.id=? AND c.agent_id=? AND c.revision=? AND c.desired_traced=?').get(req.agent.user_id, req.params.candidateId, req.agent.id, revision, req.body.desiredTraced);
+    const candidate = await db.prepare('SELECT 1 FROM repository_candidates c JOIN workspace_members wm ON wm.workspace_id=c.workspace_id AND wm.user_id=? WHERE c.id=? AND c.agent_id=? AND c.revision=? AND c.desired_traced=? AND c.desired_traced<>c.traced AND c.error IS NULL').get(req.agent.user_id, req.params.candidateId, req.agent.id, revision, req.body.desiredTraced);
     if (!candidate) return res.status(409).json({error: 'repository selection changed'});
     res.json({ok: true});
   });
@@ -751,14 +753,17 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
       const selected: any = await db.prepare('SELECT * FROM repositories WHERE workspace_id=? AND normalized_remote=?').get(workspaceId, normalized);
       await db.prepare('INSERT INTO local_clones(agent_id,repository_id,local_key,branch,last_seen,head_sha,remote_head_sha) VALUES(?,?,?,?,?,?,?) ON CONFLICT(agent_id,repository_id,local_key) DO UPDATE SET branch=excluded.branch,last_seen=excluded.last_seen,head_sha=excluded.head_sha,remote_head_sha=excluded.remote_head_sha').run(req.agent.id, selected.id, req.body.localKey, req.body.branch || null, now(), req.body.headSha || null, req.body.remoteHeadSha || null);
       await db.prepare('UPDATE repository_candidates SET workspace_id=?,repository_id=?,repository_fingerprint=?,last_seen=?,error=NULL WHERE id=?').run(workspaceId, selected.id, fingerprint, now(), candidate.id);
-      const observed = await db.prepare(`SELECT DISTINCT e.id,e.agent_id,e.type,e.occurred_at,e.data FROM activity_events e
+      await db.prepare(`INSERT INTO activity_event_repositories(event_id,repository_id)
+        SELECT MIN(e.id),?::bigint FROM activity_events e
         JOIN activity_event_repositories aer ON aer.event_id=e.id JOIN repository_candidates c ON c.repository_id=aer.repository_id
-        WHERE c.agent_id=? AND c.local_key=? AND c.repository_fingerprint=? AND c.desired_traced=TRUE`).all(req.agent.id, req.body.localKey, fingerprint);
-      for (const event of observed as any[]) {
-        const duplicate = await db.prepare(`SELECT 1 FROM activity_event_repositories aer JOIN activity_events e ON e.id=aer.event_id
-          WHERE aer.repository_id=? AND e.agent_id=? AND e.type=? AND e.occurred_at=? AND e.data=CAST(? AS JSONB)`).get(selected.id, event.agent_id, event.type, event.occurred_at, JSON.stringify(eventData(event.data)));
-        if (!duplicate) await db.prepare('INSERT INTO activity_event_repositories(event_id,repository_id) VALUES(?,?) ON CONFLICT DO NOTHING').run(event.id, selected.id);
-      }
+        LEFT JOIN (
+          SELECT event.id,event.agent_id,event.type,event.occurred_at,event.data
+          FROM activity_event_repositories link JOIN activity_events event ON event.id=link.event_id
+          WHERE link.repository_id=?
+        ) linked ON linked.agent_id=e.agent_id AND linked.type=e.type AND linked.occurred_at=e.occurred_at AND linked.data=e.data
+        WHERE c.agent_id=? AND c.local_key=? AND c.repository_fingerprint=? AND c.desired_traced=TRUE AND linked.id IS NULL
+        GROUP BY e.agent_id,e.type,e.occurred_at,e.data
+        ON CONFLICT DO NOTHING`).run(selected.id, selected.id, req.agent.id, req.body.localKey, fingerprint);
       return selected;
     });
     if (!repository) return res.status(409).json({error: 'repository must be selected before registration'});

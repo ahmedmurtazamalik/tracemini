@@ -640,8 +640,15 @@ if(command==='setup'){const configPath=path.join(os.homedir(),'.tracemini','conf
         expect.objectContaining({local_key: sharedLocalKey, machine_name: 'account-box'}),
       ]);
       await request(app).patch(`/api/workspaces/${workspace.id}/repository-candidates/${candidates[0].id}`).set(auth(member.token)).send({traced: true}).expect(200);
-      const repository = (await request(app).post('/api/repositories/register').set(auth(agent.agentToken)).send({workspaceId: String(workspace.id), localKey: sharedLocalKey, name: workspace.name, remoteUrl: `file:///tmp/workspace-${workspace.id}.git`, identityFingerprint: testFingerprint}).expect(200)).body;
+      const registration = {workspaceId: String(workspace.id), localKey: sharedLocalKey, name: workspace.name, remoteUrl: `file:///tmp/workspace-${workspace.id}.git`, identityFingerprint: testFingerprint};
+      const repository = (await request(app).post('/api/repositories/register').set(auth(agent.agentToken)).send(registration).expect(200)).body;
       repositories.push(repository);
+      if (workspace.id === workspaceB.id) {
+        const linked = db.prepare('SELECT event_id FROM activity_event_repositories WHERE repository_id=?');
+        expect(await linked.all(repository.id)).toHaveLength(1);
+        await request(app).post('/api/repositories/register').set(auth(agent.agentToken)).send(registration).expect(200);
+        expect(await linked.all(repository.id)).toHaveLength(1);
+      }
       await request(app).post('/api/activity').set(auth(agent.agentToken)).send({eventKey: `before-${workspace.id}`, repositoryId: repository.id, localKey: sharedLocalKey, identityFingerprint: testFingerprint, type: 'commit', occurredAt: new Date().toISOString()}).expect(201);
     }
     expect((await db.prepare('SELECT COUNT(*)::INTEGER count FROM local_clones WHERE agent_id=? AND local_key=?').get(agent.agentId, sharedLocalKey) as any).count).toBe(2);
@@ -700,8 +707,17 @@ if(command==='setup'){const configPath=path.join(os.homedir(),'.tracemini','conf
       expect.objectContaining({id: appCandidate.id, local_key: '/home/user/app', desired_traced: true}),
       expect.objectContaining({local_key: '/home/user/api', traced: true, desired_traced: false}),
     ]));
-    const appSelection = selections.find((selection: any) => selection.id === appCandidate.id);
-    await request(app).post(`/api/agents/repository-selections/${appCandidate.id}/claim`).set(auth(device.agentToken)).send({revision: appSelection.revision, desiredTraced: true}).expect(200);
+    const failedSelection = selections.find((selection: any) => selection.id === appCandidate.id);
+    const claim = `/api/agents/repository-selections/${appCandidate.id}/claim`;
+    await request(app).post(claim).set(auth(device.agentToken)).send({revision: failedSelection.revision, desiredTraced: true}).expect(200);
+    await request(app).post(`/api/agents/repository-selections/${appCandidate.id}/complete`).set(auth(device.agentToken)).send({traced: false, desiredTraced: true, revision: failedSelection.revision, error: 'Repository folder missing'}).expect(200);
+    const paused = (await request(app).get('/api/agents/sync').set(auth(device.agentToken)).expect(200)).body.repositorySelections;
+    expect(paused.map((selection: any) => selection.id)).not.toContain(appCandidate.id);
+    const candidatesWithError = (await request(app).get(`/api/workspaces/${workspace.id}/repository-candidates`).set(auth(user.token)).expect(200)).body;
+    expect(candidatesWithError.find((candidate: any) => candidate.id === appCandidate.id).error).toBe('Repository folder missing');
+    await request(app).post(claim).set(auth(device.agentToken)).send({revision: failedSelection.revision, desiredTraced: true}).expect(409);
+    const appSelection = (await request(app).patch(`/api/workspaces/${workspace.id}/repository-candidates/${appCandidate.id}`).set(auth(user.token)).send({traced: true}).expect(200)).body;
+    await request(app).post(claim).set(auth(device.agentToken)).send({revision: appSelection.revision, desiredTraced: true}).expect(200);
     const repository = (await request(app).post('/api/repositories/register').set(auth(device.agentToken)).send({workspaceId: String(workspace.id), name: 'app', remoteUrl: 'git@github.com:user/app.git', localKey: '/home/user/app', branch: 'main', identityFingerprint: 'a'.repeat(64)}).expect(200)).body;
     await request(app).post(`/api/agents/repository-selections/${appCandidate.id}/complete`).set(auth(device.agentToken)).send({traced: true, desiredTraced: true, revision: appSelection.revision}).expect(200);
     expect((await request(app).get('/api/agents/repository-selections').set(auth(device.agentToken)).expect(200)).body).toEqual([expect.objectContaining({local_key: '/home/user/api', desired_traced: false})]);

@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {api} from './api.js';
-import {enqueue, loadConfig, saveConfig, loadQueue, saveQueue, eventKey} from './config.js';
+import {enqueue, loadConfig, saveConfig, loadQueue, saveQueue, commitEventKey, eventKey} from './config.js';
 import {commitData, git, parsePrePush, removeHooks, repositoryFingerprint, stagedData} from './git.js';
 import {flush, runAgent, scanWatchedRoots} from './agent.js';
 import {installStartup, stopStartup, withStartupRestart} from './install.js';
@@ -188,8 +188,10 @@ async function main() {
     else if (type === 'push') data = {...data, confirmation: 'unconfirmed', reason: 'explicit event has no remote verification target'};
     if (repositoryFingerprint(repoPath) !== identityFingerprint) throw new Error(`repository identity changed: ${repoPath}`);
     const occurredAt = new Date().toISOString();
+    const key = type === 'commit' ? commitEventKey(config.agentId, identityFingerprint, data.commitSha)
+      : eventKey([type, config.agentId, identityFingerprint, data.commitSha || '', data.oldCommit || '', data.newCommit || '', occurredAt.slice(0, 16), data]);
     for (const clone of clones) {
-      enqueue(config, {eventKey: eventKey([type, config.agentId, identityFingerprint, data.commitSha || '', data.oldCommit || '', data.newCommit || '', occurredAt.slice(0, 16), data]), workspaceId: clone.workspaceId, repositoryId: clone.repositoryId, localKey: clone.path, identityFingerprint, type, occurredAt, data, attempts: 0, nextAttempt: 0});
+      enqueue(config, {eventKey: key, workspaceId: clone.workspaceId, repositoryId: clone.repositoryId, localKey: clone.path, identityFingerprint, type, occurredAt, data, attempts: 0, nextAttempt: 0});
     }
     await flush(config);
     return;

@@ -799,6 +799,15 @@ function RepositorySelection({workspaceId, candidates, agents, userId, reload}: 
     return () => clearInterval(timer);
   }, [scanActive, scanRequests, workspaceId, reload]);
   const ownAgents = agents.filter(agent => Number(agent.user_id) === Number(userId) && agent.status !== "revoked");
+  const changeSelection = async (candidate: RepositoryCandidate, traced: boolean) => {
+    setChanging(candidate.id);
+    setError("");
+    try {
+      await request(`/workspaces/${workspaceId}/repository-candidates/${candidate.id}`, {method: "PATCH", body: JSON.stringify({traced})});
+      if (active()) await reload();
+    } catch (caught: any) { if (active()) setError(caught.message); }
+    finally { if (active()) setChanging(undefined); }
+  };
   return <section className="card settings-card repository-selection-card">
     <div className="stacked-heading"><span>Local Git discovery</span><h2 className="heading-with-tip">Workspace repositories <InfoTip label="Repository discovery">First run <code>tracemini watch</code> for an absolute folder on your device. Scanning then finds Git repositories only inside approved folders.</InfoTip></h2></div>
     <p className="muted">Scan only folders you previously approved with <code>tracemini watch</code>. The device sends bounded metadata; you choose repositories from your own devices and Managers see their safe workspace identity and status.</p>
@@ -824,7 +833,7 @@ function RepositorySelection({workspaceId, candidates, agents, userId, reload}: 
     {candidates.length ? <div className="repository-choice-list" role="group" tabIndex={candidates.length >= 10 ? 0 : undefined} aria-label="Discovered workspace repositories">{candidates.map(candidate => {
       const state = repositorySelectionState(candidate);
       const canSelect = candidate.owner_user_id === userId;
-      return <label className="repository-choice" key={candidate.id}>
+      return <div className="repository-choice" key={candidate.id}>
         <span><strong>{candidate.name}</strong><small>{candidate.owner_name ? `${candidate.owner_name} · ` : ""}{candidate.machine_name} · {candidate.branch || "detached"}</small>{candidate.local_key && <code>{candidate.local_key}</code>}{candidate.error && <small className="error-text">{candidate.error}</small>}</span>
         <span className={`selection-state ${state.tone}`}>
           {changing === candidate.id
@@ -832,14 +841,10 @@ function RepositorySelection({workspaceId, candidates, agents, userId, reload}: 
             : state.pending
               ? <><BusyIndicator label={state.label} />{state.detail && <small>{state.detail}</small>}<ProgressTrack label={`${state.label} ${candidate.name}`} /></>
               : candidate.traced || candidate.error ? state.label : canSelect ? "Not selected" : "Not selected by member"}
+          {canSelect && state.tone === "error" && changing !== candidate.id && <button type="button" className="inline" aria-label={`Retry tracing selection for ${candidate.name}`} onClick={() => void changeSelection(candidate, candidate.desired_traced)}>Retry</button>}
         </span>
-        <input type="checkbox" role="switch" aria-label={`${canSelect ? "Trace" : "Member repository selection"} for ${candidate.name} on ${candidate.machine_name}`} checked={state.checked} disabled={!canSelect || state.pending || changing === candidate.id} onChange={async event => {
-          setChanging(candidate.id); setError("");
-          try { await request(`/workspaces/${workspaceId}/repository-candidates/${candidate.id}`, {method: "PATCH", body: JSON.stringify({traced: event.target.checked})}); if (active()) await reload(); }
-          catch (caught: any) { if (active()) setError(caught.message); }
-          finally { if (active()) setChanging(undefined); }
-        }} />
-      </label>;
+        <input type="checkbox" role="switch" aria-label={`${canSelect ? "Trace" : "Member repository selection"} for ${candidate.name} on ${candidate.machine_name}`} checked={state.checked} disabled={!canSelect || state.pending || changing === candidate.id} onChange={event => void changeSelection(candidate, event.target.checked)} />
+      </div>;
     })}</div> : <p className="muted">No repositories found yet. Request a scan after configuring an approved folder on your device.</p>}
   </section>;
 }
