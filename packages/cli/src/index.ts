@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import {api} from './api.js';
+import {installedCliBuildId} from './cli-build.js';
 import {enqueue, loadConfig, saveConfig, loadQueue, saveQueue, commitEventKey, eventKey} from './config.js';
 import {commitData, git, parsePrePush, removeHooks, repositoryFingerprint, stagedData} from './git.js';
 import {flush, runAgent, scanWatchedRoots} from './agent.js';
@@ -17,21 +17,7 @@ const flag = (name: string) => { const index = args.indexOf(name); return index 
 const config = loadConfig(command !== 'check-update');
 
 async function checkForUpdate() {
-  const cliDir = import.meta.filename.endsWith('.ts')
-    ? path.resolve(import.meta.dirname, '../dist')
-    : import.meta.dirname;
-  if (!fs.existsSync(path.join(cliDir, 'index.js'))) {
-    throw new Error('Use the installed TraceMini CLI or build it with npm run build -w @tracemini/cli.');
-  }
-
-  // Match the sorted JavaScript payload shipped by the Linux installer.
-  const digest = createHash('sha256');
-  for (const name of fs.readdirSync(cliDir).filter(name => name.endsWith('.js')).sort()) {
-    const contents = fs.readFileSync(path.join(cliDir, name));
-    digest.update(JSON.stringify([name, contents.length])).update(contents);
-  }
-  const installedBuild = digest.digest('hex');
-
+  const installedBuild = installedCliBuildId();
   const response = await fetch(`${config.serverUrl.replace(/\/$/, '')}/api/cli/build`, {
     redirect: 'error',
     signal: AbortSignal.timeout(5_000),

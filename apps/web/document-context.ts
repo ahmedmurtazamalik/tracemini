@@ -17,7 +17,7 @@ export const requiresOcrInstall = (error: unknown) => {
   return message.includes(OCR_INSTALL_COMMAND) || /pdftoppm is not installed|install the tesseract-ocr package/i.test(message);
 };
 
-const endpoint = 'http://127.0.0.1:43127';
+export const LOCAL_AGENT_ENDPOINT = 'http://127.0.0.1:43127';
 const unavailable = 'The local TraceMini document agent is not reachable on port 43127. Run `systemctl --user restart tracemini.service`, or use Connect or sync this device in Settings, then try again.';
 const pause = (milliseconds: number) => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -31,7 +31,7 @@ export const localAgentFetch = async (
   const retryable = !init.method || init.method.toUpperCase() === 'GET';
   for (let attempt = 0; ; attempt++) {
     try {
-      response = await request(`${endpoint}${path}`, {...init, mode: 'cors'});
+      response = await request(`${LOCAL_AGENT_ENDPOINT}${path}`, {...init, mode: 'cors'});
       break;
     } catch {
       // Installation and credential sync restart the service. Give systemd a
