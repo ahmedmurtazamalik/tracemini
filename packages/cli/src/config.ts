@@ -10,7 +10,10 @@ function readStored():Partial<Config>{try{return JSON.parse(fs.readFileSync(file
 function hydrate(stored:Partial<Config>):Config{const watchedPaths=[...new Set([...(stored.watchedPaths||[]),...(stored.watchedRoots||[]).map(root=>root.path)].map(root=>path.resolve(root)))];return {...defaults(),...stored,watchedPaths,watchedRoots:[],clones:(stored.clones||[]).map(clone=>({...clone,workspaceId:clone.workspaceId??stored.workspaceId})),documents:(stored.documents||[]).filter(document=>document&&Number.isInteger(document.workspaceId))}}
 function sameBinding(a:Partial<Config>,b:Partial<Config>){return a.serverUrl===b.serverUrl&&a.agentId===b.agentId&&a.agentToken===b.agentToken}
 export function isCurrentBinding(c:Config){const current=readStored();return sameBinding(c,current)}
-export function loadConfig():Config{fs.mkdirSync(stateDir(),{recursive:true,mode:0o700});return hydrate(readStored())}
+export function loadConfig(createDirectory = true): Config {
+  if (createDirectory) fs.mkdirSync(stateDir(), {recursive: true, mode: 0o700});
+  return hydrate(readStored());
+}
 const wait=(milliseconds:number)=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,milliseconds);
 function withConfigLock<T>(operation:()=>T):T{
   const lock=file('config.lock');

@@ -73,6 +73,12 @@ INSTALLED_WID=$(node -e "console.log(require(process.argv[1]).workspaceId || '')
 if [ "$INSTALLED_WID" != "$WID" ]; then echo "installed workspace mismatch: expected $WID, got ${INSTALLED_WID:-missing}" >&2; exit 1; fi
 HOME="$TMP/home-a" PATH="$TMP/bin:$PATH" "$TMP/home-a/.local/bin/tracemini" status >/dev/null
 HOME="$TMP/home-a" PATH="$TMP/bin:$PATH" "$TMP/home-a/.local/bin/tracemini" --help | grep -q 'tracemini watch'
+HOME="$TMP/home-a" PATH="$TMP/bin:$PATH" "$TMP/home-a/.local/bin/tracemini" check-update | grep -F 'TraceMini is up to date'
+INSTALLED_WORKER="$TMP/home-a/.local/share/tracemini/cli/pdf.worker.js"
+cp "$INSTALLED_WORKER" "$TMP/pdf.worker.js"
+printf '\n// Simulate a different installed build.\n' >> "$INSTALLED_WORKER"
+HOME="$TMP/home-a" PATH="$TMP/bin:$PATH" "$TMP/home-a/.local/bin/tracemini" check-update | grep -F 'A different TraceMini CLI build is available'
+mv "$TMP/pdf.worker.js" "$INSTALLED_WORKER"
 AGENT_B=$(api -X POST "$BASE/api/agents/install/exchange" -d "{\"installToken\":\"$ITOKEN_B\",\"machineName\":\"bob-box\"}")
 node -e "require('fs').writeFileSync(process.argv[1],JSON.stringify({serverUrl:process.argv[2],agentToken:JSON.parse(process.argv[3]).agentToken,agentId:JSON.parse(process.argv[3]).agentId,workspaceId:Number(process.argv[4]),watchedPaths:[],clones:[],reporter:'codex',pollMs:2000}))" "$TMP/home-b/config.json" "$BASE" "$AGENT_B" "$WID"
 test "$(curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/agents/install/exchange" -H 'content-type: application/json' -d "{\"installToken\":\"$ITOKEN_A\",\"machineName\":\"replay\"}")" = 409

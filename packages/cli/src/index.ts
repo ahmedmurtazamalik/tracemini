@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,7 +14,41 @@ import {createInstallLogger, helpText, promptForWatchPaths} from './setup.js';
 const args = process.argv.slice(2);
 const command = args.shift();
 const flag = (name: string) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
-const config = loadConfig();
+const config = loadConfig(command !== 'check-update');
+
+async function checkForUpdate() {
+  const cliDir = import.meta.filename.endsWith('.ts')
+    ? path.resolve(import.meta.dirname, '../dist')
+    : import.meta.dirname;
+  if (!fs.existsSync(path.join(cliDir, 'index.js'))) {
+    throw new Error('Use the installed TraceMini CLI or build it with npm run build -w @tracemini/cli.');
+  }
+
+  // Match the sorted JavaScript payload shipped by the Linux installer.
+  const digest = createHash('sha256');
+  for (const name of fs.readdirSync(cliDir).filter(name => name.endsWith('.js')).sort()) {
+    const contents = fs.readFileSync(path.join(cliDir, name));
+    digest.update(JSON.stringify([name, contents.length])).update(contents);
+  }
+  const installedBuild = digest.digest('hex');
+
+  const response = await fetch(`${config.serverUrl.replace(/\/$/, '')}/api/cli/build`, {
+    redirect: 'error',
+    signal: AbortSignal.timeout(5_000),
+  }).catch(() => { throw new Error('Could not reach the configured TraceMini server to check for updates.'); });
+  if (response.status === 404) throw new Error('This TraceMini server does not support CLI update checks yet.');
+  if (!response.ok) throw new Error(`CLI update check failed (HTTP ${response.status}).`);
+  const {buildId} = (await response.json().catch(() => null)) ?? {};
+  if (typeof buildId !== 'string' || !/^[a-f0-9]{64}$/.test(buildId)) {
+    throw new Error('The TraceMini server returned invalid CLI build information.');
+  }
+  if (buildId === installedBuild) {
+    console.log(`TraceMini is up to date (build ${installedBuild.slice(0, 12)}).`);
+    return;
+  }
+  console.log(`A different TraceMini CLI build is available (installed ${installedBuild.slice(0, 12)}, server ${buildId.slice(0, 12)}).`);
+  console.log('To install it, open Install CLI in the TraceMini web app and run a fresh Connect or sync command.');
+}
 
 function bindWorkspace(workspaceId?: number, forceReset = false) {
   Object.assign(config, rebindWorkspaceConfig(config, workspaceId, forceReset));
@@ -148,6 +183,7 @@ async function main() {
     return;
   }
   if (command === 'repositories') { console.table(config.clones); return; }
+  if (command === 'check-update') { await checkForUpdate(); return; }
   if (command === 'status') {
     const status = await api<any>(config, '/api/agents/status');
     const queue = loadQueue();

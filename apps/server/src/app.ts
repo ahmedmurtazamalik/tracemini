@@ -5,7 +5,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import type {DB} from './db.js';
-import {linuxInstallCommand, linuxInstaller, linuxSyncCommand} from './linux-installer.js';
+import {linuxCliBuildId, linuxInstallCommand, linuxInstaller, linuxSyncCommand} from './linux-installer.js';
 import {activityBucketMinutes, dateKeyInTimezone, dateRangeUtc, hourInTimezone, normalizeTimezone} from './timezone.js';
 import {nextScheduledRun, normalizeReportFormat, validateScheduleRule} from './report-schedule.js';
 import {claimReportJob, failReportJob, pendingReportJobs, runningReportJob} from './report-jobs.js';
@@ -475,6 +475,14 @@ export function createApp(db: DB, webDir?: string, cliDir = defaultCliDir, slack
     await db.prepare('INSERT INTO setup_codes(code_hash,user_id,workspace_id,expires_at,created_at) VALUES(?,?,?,?,?)').run(hash(raw), req.user.id, workspaceId, expiresAt, now());
     const origin = requestOrigin(req);
     res.status(201).set('Cache-Control', 'no-store').json({installToken: raw, installCommand: linuxInstallCommand(origin, raw), syncCommand: linuxSyncCommand(origin, raw), expiresAt});
+  });
+  app.get('/api/cli/build', (_req, res) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      res.json({buildId: linuxCliBuildId(cliDir)});
+    } catch {
+      res.status(503).json({error: 'TraceMini CLI bundle is unavailable'});
+    }
   });
   app.get('/api/installers/linux/:installToken', async (req, res) => {
     const setup: any = await db.prepare('SELECT * FROM setup_codes WHERE code_hash=?').get(hash(req.params.installToken));
