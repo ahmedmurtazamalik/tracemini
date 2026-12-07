@@ -236,4 +236,14 @@ describe('local document processing', () => {
     expect(loadConfig().documents).toHaveLength(0);
     fs.rmSync(home, {recursive: true, force: true});
   });
+
+  it('restricts the local CLI build check to the configured web origin and loopback host', async () => {
+    const server = http.createServer(createDocumentLoopbackHandler({
+      load: () => ({serverUrl: 'https://trace.example', watchedPaths: [], clones: [], reporter: 'codex', pollMs: 60_000}),
+    }));
+    await request(server).get('/v1/status?includeBuild=1')
+      .set('Host', '127.0.0.1:43127').set('Origin', 'https://unrelated.example').expect(403);
+    await request(server).get('/v1/status?includeBuild=1')
+      .set('Host', 'trace.example').set('Origin', 'https://trace.example').expect(403);
+  });
 });

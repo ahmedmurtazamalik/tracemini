@@ -14,7 +14,7 @@ import {
   reportMatchesRoute,
   workspacePath,
 } from "./routes.js";
-import { checkCliConnection, deviceManagementAction } from "./device-connection.js";
+import { checkCliConnection, checkCliUpdate, deviceManagementAction, type CliUpdateState } from "./device-connection.js";
 import { reportJobProgress, type ReportJob } from "./report-progress.js";
 import { TIMEZONE_OPTIONS, formatInTimezone, hourInTimezone, normalizeTimezone, timezoneFromOffsetInput, timezoneOffsetInput, todayInTimezone } from "./timezone.js";
 import { applyTheme, nextTheme, normalizeTheme, THEME_STORAGE_KEY, themeToggleLabel, type Theme } from "./theme.js";
@@ -422,6 +422,14 @@ function ToolroomInstall({ handoff, workspaceId, workspaceName }: { handoff: Too
   );
 }
 
+const cliUpdateMessages: Record<CliUpdateState, ReactNode> = {
+  current: "TraceMini is up to date on this device. No reinstall is needed.",
+  different: "A CLI update is available for this device. Run a fresh Connect or sync command to install it.",
+  "unknown-build": <>This CLI doesn’t report its build to the browser. Try <code>tracemini check-update</code> in your terminal, or sync once to enable the web check.</>,
+  "local-unavailable": <>The browser couldn’t reach TraceMini on this device. If it’s installed, run <code>tracemini check-update</code> in your terminal.</>,
+  "server-unavailable": "The TraceMini server couldn’t provide the latest CLI build. Try again.",
+};
+
 function Install({ workspaceId, agents, userId, onAgentsChecked }: { workspaceId: number; agents: any[]; userId: number; onAgentsChecked: (agents: any[]) => void }) {
   const active = useActiveView();
   const [installation, setInstallation] = useState<any>();
@@ -429,6 +437,7 @@ function Install({ workspaceId, agents, userId, onAgentsChecked }: { workspaceId
   const [pending, setPending] = useState(false);
   const [checkPending, setCheckPending] = useState(false);
   const [checkMessage, setCheckMessage] = useState("");
+  const [updateState, setUpdateState] = useState<CliUpdateState | "checking">();
   const [copied, setCopied] = useState("");
   const [copyPending, setCopyPending] = useState("");
   const personalDevices = agents.filter((agent) => agent.user_id === userId && !agent.revoked_at);
@@ -453,6 +462,11 @@ function Install({ workspaceId, agents, userId, onAgentsChecked }: { workspaceId
     } finally {
       if (active.current) setCheckPending(false);
     }
+  };
+  const checkUpdates = async () => {
+    setUpdateState("checking");
+    const result = await checkCliUpdate();
+    if (active.current) setUpdateState(result);
   };
   const mint = async () => {
     setError("");
@@ -512,17 +526,27 @@ function Install({ workspaceId, agents, userId, onAgentsChecked }: { workspaceId
               ? `TraceMini was installed on ${personalDevices.map((device) => device.machine_name).join(", ")}, but no heartbeat was received in the last minute.`
               : "No TraceMini device has connected to your account yet."}
         </p>
-        <button className="button secondary" onClick={checkConnection} disabled={checkPending}>
-          {checkPending ? "Checking…" : "Check CLI connection"}
-        </button>
+        <div className="actions">
+          <button type="button" className="button secondary" onClick={checkConnection} disabled={checkPending}>
+            {checkPending ? "Checking…" : "Check CLI connection"}
+          </button>
+          <button type="button" className="button secondary" onClick={checkUpdates} disabled={updateState === "checking"}>
+            {updateState === "checking" ? "Checking for updates…" : "Check for CLI updates"}
+          </button>
+        </div>
         {checkMessage && <p className="muted" role="status">{checkMessage}</p>}
+        <div role="status">
+          {updateState && updateState !== "checking" && (
+            <p className={updateState === "current" ? "alert success" : "muted"}>{cliUpdateMessages[updateState]}</p>
+          )}
+        </div>
       </section>
       <section className="card install-card">
         <div className="step-number">01</div>
         <div>
           <h2 className="heading-with-tip">Connect or sync this device <InfoTip label="CLI connection">The CLI runs locally, observes only folders you approve, and is required for repository activity and AI-generated reports.</InfoTip></h2>
           <p>
-            The command expires after 10 minutes and works once. If TraceMini is already installed, it updates and securely reconnects that installation to this account. Otherwise, it performs the first installation—no sudo or npm registry required.
+            Use this command to install TraceMini on a new device or update and reconnect an existing installation. It works once and expires after 10 minutes.
           </p>
           {error && (
             <div className="alert error" role="alert">
@@ -535,11 +559,7 @@ function Install({ workspaceId, agents, userId, onAgentsChecked }: { workspaceId
               onClick={mint}
               disabled={pending}
             >
-              {pending
-                ? <BusyIndicator label="Preparing connection…" />
-                : personalDevices.length
-                  ? "Connect another device"
-                  : "Connect or sync this device"}
+              {pending ? <BusyIndicator label="Preparing connection…" /> : "Connect or sync this device"}
             </button>
           ) : (
             <>

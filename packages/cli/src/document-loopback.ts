@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import http, {type IncomingMessage, type ServerResponse} from 'node:http';
 import path from 'node:path';
 import {spawn} from 'node:child_process';
+import {installedCliBuildId} from './cli-build.js';
 import {generateDocumentMetadata} from './document-metadata.js';
 import {loadConfig, stateDir, updateConfig, type Config, type LocalDocument} from './config.js';
 import {MAX_DOCUMENT_BYTES, type ExtractedDocument} from './document-inspection.js';
@@ -87,6 +88,14 @@ export function createDocumentLoopbackHandler(options: {
     }
     const url = new URL(req.url || '/', `http://${host}`);
     if (req.method === 'GET' && url.pathname === '/v1/status') {
+      if (url.searchParams.get('includeBuild') === '1') {
+        res.setHeader('cache-control', 'no-store');
+        try {
+          return json(res, 200, {ok: true, agentId: config.agentId, buildId: installedCliBuildId()}, origin);
+        } catch {
+          return json(res, 503, {error: 'The local CLI build could not be read.'}, origin);
+        }
+      }
       const nonce = crypto.randomBytes(24).toString('base64url');
       nonces.set(nonce, Date.now() + 60_000);
       for (const [key, expiry] of nonces) if (expiry < Date.now()) nonces.delete(key);

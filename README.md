@@ -37,7 +37,7 @@ tracemini watch "$HOME/projects"
 
 Use `tracemini status` to check your connection or `tracemini --help` for available commands.
 
-Run `tracemini check-update` to compare your installed CLI with the build on your TraceMini server. If the server offers a different build, open **Install CLI** and run a fresh **Connect or sync command**. The check leaves the installation in place. If your CLI predates this command, use **Install CLI** once to get it.
+On the Linux machine running the CLI, open **Install CLI** and select **Check for CLI updates**, or run `tracemini check-update` in the terminal. If the server offers a different build, generate and run a fresh **Connect or sync command**. Older installations may need one sync before they can report their build to the browser.
 
 ## Generate a report
 
