@@ -89,6 +89,7 @@ Commands:
   watch PATH                 Approve a folder and discover Git repositories
   repositories               Show locally discovered repositories
   status                     Show device, service, and watch-path status
+  check-update               Check the configured TraceMini server for a CLI update
   use-workspace ID           Select the active CLI workspace
   once                       Run one background-agent cycle
   start                      Run the background agent

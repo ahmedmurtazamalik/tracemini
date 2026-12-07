@@ -1,3 +1,4 @@
+import {createHash} from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {gzipSync} from 'node:zlib';
@@ -13,10 +14,23 @@ export function linuxSyncCommand(origin: string, installToken: string) {
   return linuxInstallCommand(origin, installToken);
 }
 
-export function linuxInstaller(cliDir: string, serverUrl: string, installToken: string) {
+function linuxCliFiles(cliDir: string) {
   const files = fs.readdirSync(cliDir).filter(name => name.endsWith('.js')).sort();
   if (!files.includes('index.js')) throw new Error(`built TraceMini CLI not found in ${cliDir}`);
-  const payload = files.map(name => {
+  return files;
+}
+
+export function linuxCliBuildId(cliDir: string) {
+  const digest = createHash('sha256');
+  for (const name of linuxCliFiles(cliDir)) {
+    const contents = fs.readFileSync(path.join(cliDir, name));
+    digest.update(JSON.stringify([name, contents.length])).update(contents);
+  }
+  return digest.digest('hex');
+}
+
+export function linuxInstaller(cliDir: string, serverUrl: string, installToken: string) {
+  const payload = linuxCliFiles(cliDir).map(name => {
     const encoded = gzipSync(fs.readFileSync(path.join(cliDir, name)), {level: 9}).toString('base64');
     return `printf '%s' ${shellQuote(encoded)} | base64 -d | gzip -d > "$STAGE_DIR/cli/${name}"`;
   }).join('\n');

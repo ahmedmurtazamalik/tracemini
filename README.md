@@ -37,6 +37,8 @@ tracemini watch "$HOME/projects"
 
 Use `tracemini status` to check your connection or `tracemini --help` for available commands.
 
+Run `tracemini check-update` to compare your installed CLI with the build on your TraceMini server. If the server offers a different build, open **Install CLI** and run a fresh **Connect or sync command**. The check leaves the installation in place. If your CLI predates this command, use **Install CLI** once to get it.
+
 ## Generate a report
 
 Open **Reports**, choose a date range and writing style, and request a report. Your connected machine needs an installed, signed-in Codex or Hermes CLI to generate it.
