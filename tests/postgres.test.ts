@@ -1,4 +1,4 @@
-import {describe, expect, it} from 'vitest';
+import {describe, expect, it, vi} from 'vitest';
 
 // PostgreSQL is the server's only application database. This test deliberately
 // exercises the same schema migration entrypoint against an in-memory Postgres
@@ -69,6 +69,22 @@ describe('PostgreSQL database', () => {
         'report_schedules',
         'repository_candidates',
       ]));
+    } finally {
+      await db.close();
+    }
+  });
+
+  it('skips the historical activity scan when reopening a migrated database', async () => {
+    const {openTestDb} = await import('../apps/server/src/test-db.js');
+    const db = await openTestDb();
+    const query = db.query.bind(db);
+    // pg-mem rejects constraints on CREATE TABLE IF NOT EXISTS for an existing table.
+    vi.spyOn(db, 'query').mockImplementation((sql, values) =>
+      sql.startsWith('CREATE TABLE IF NOT EXISTS schema_migrations') ? query('SELECT 1') : query(sql, values));
+    const prepare = vi.spyOn(db, 'prepare');
+    try {
+      await db.migrate({advisoryLock: false, compatibilityMigrations: false});
+      expect(prepare).not.toHaveBeenCalledWith(expect.stringContaining('SELECT DISTINCT e.id,e.agent_id,e.type,e.occurred_at,e.data'));
     } finally {
       await db.close();
     }
