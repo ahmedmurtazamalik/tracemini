@@ -69,12 +69,16 @@ describe('real Git integration', () => {
     commitAt('initial.txt', 'one\n', 'Initial import', '2026-08-01T12:00:00Z');
     commitAt('new.txt', 'one\ntwo\n', 'Incremental import', '2026-08-20T12:00:00Z');
 
-    expect(commitHistory(repo, '2026-06-01T00:00:00Z', '2026-08-10T00:00:00Z')).toMatchObject([
-      {message: 'Initial import', commitTimestamp: '2026-08-01T12:00:00+00:00', filesChanged: 1, insertions: 1, deletions: 0},
+    const initial = commitHistory(repo, '2026-06-01T00:00:00Z', '2026-08-10T00:00:00Z');
+    expect(initial).toMatchObject([
+      {message: 'Initial import', filesChanged: 1, insertions: 1, deletions: 0},
     ]);
-    expect(commitHistory(repo, '2026-08-10T00:00:00Z', '2026-08-24T00:00:00Z')).toMatchObject([
-      {message: 'Incremental import', commitTimestamp: '2026-08-20T12:00:00+00:00', filesChanged: 1, insertions: 2, deletions: 0},
+    expect(new Date(initial[0].commitTimestamp).toISOString()).toBe('2026-08-01T12:00:00.000Z');
+    const incremental = commitHistory(repo, '2026-08-10T00:00:00Z', '2026-08-24T00:00:00Z');
+    expect(incremental).toMatchObject([
+      {message: 'Incremental import', filesChanged: 1, insertions: 2, deletions: 0},
     ]);
+    expect(new Date(incremental[0].commitTimestamp).toISOString()).toBe('2026-08-20T12:00:00.000Z');
     fs.rmSync(tmp, {recursive: true, force: true});
   });
 

@@ -120,8 +120,9 @@ export function commitData(repo: string) {
   return commitDataAt(repo, 'HEAD');
 }
 
-export function commitHistory(repo: string, since: string, until: string) {
-  const commits = git(repo, ['log', '--all', '--reverse', '--format=%H', `--since=${since}`, `--until=${until}`]).split('\n').filter(Boolean);
+export function commitHistory(repo: string, since: string, until: string, heads = historyHeads(repo)) {
+  if (!heads.length) return [];
+  const commits = git(repo, ['log', '--reverse', '--format=%H', `--since=${since}`, `--until=${until}`, ...heads, '--']).split('\n').filter(Boolean);
   return commits.map(commit => commitDataAt(repo, commit));
 }
 
@@ -133,12 +134,13 @@ export function historyHeads(repo: string) {
   }))].sort();
 }
 
-export function commitHistoryAfterHeads(repo: string, previousHeads: string[]) {
+export function commitHistoryAfterHeads(repo: string, previousHeads: string[], currentHeads: string[]) {
   const validHeads = previousHeads.filter(ref => {
     try { git(repo, ['cat-file', '-e', `${ref}^{commit}`]); return true; } catch { return false; }
   });
   if (!validHeads.length) return undefined;
-  const commits = git(repo, ['rev-list', '--all', '--reverse', '--not', ...validHeads]).split('\n').filter(Boolean);
+  if (!currentHeads.length) return [];
+  const commits = git(repo, ['rev-list', '--reverse', ...currentHeads, '--not', ...validHeads, '--']).split('\n').filter(Boolean);
   return commits.map(commit => commitDataAt(repo, commit));
 }
 

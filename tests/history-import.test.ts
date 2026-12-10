@@ -16,13 +16,14 @@ const commitAt = (repo: string, message: string, date: Date) => {
   fs.writeFileSync(path.join(repo, 'history.txt'), `${message}\n`, {flag: 'a'});
   git(repo, ['add', '.']);
   const timestamp = date.toISOString();
-  git(repo, ['commit', '-m', message], {GIT_AUTHOR_DATE: timestamp, GIT_COMMITTER_DATE: timestamp});
+  git(repo, ['-c', 'core.hooksPath=/dev/null', 'commit', '-m', message], {GIT_AUTHOR_DATE: timestamp, GIT_COMMITTER_DATE: timestamp});
   return git(repo, ['rev-parse', 'HEAD']);
 };
 
 describe('repository history refresh', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
+    vi.restoreAllMocks();
     delete process.env.TRACEMINI_HOME;
   });
 
@@ -37,6 +38,8 @@ describe('repository history refresh', () => {
     git(repo, ['remote', 'add', 'origin', 'https://example.test/team/repo.git']);
     commitAt(repo, 'outside initial window', new Date(Date.now() - 100 * 24 * 60 * 60_000));
     const initialSha = commitAt(repo, 'inside initial window', new Date(Date.now() - 10 * 24 * 60 * 60_000));
+    fs.writeFileSync(path.join(repo, 'draft.txt'), 'stash-only draft\n');
+    git(repo, ['stash', 'push', '--include-untracked']);
 
     const activities: any[] = [];
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
@@ -78,7 +81,7 @@ describe('repository history refresh', () => {
     fs.rmSync(temp, {recursive: true, force: true});
   }, 15_000);
 
-  it('recovers a commit missed by the post-commit hook during the next agent tick', async () => {
+  it('recovers missed commits without reuploading stash-only history after receipts expire', async () => {
     const temp = fs.mkdtempSync(path.join(os.tmpdir(), 'tracemini-missed-commit-'));
     const repo = path.join(temp, 'repo');
     const state = path.join(temp, 'state');
@@ -108,11 +111,18 @@ describe('repository history refresh', () => {
     activities.length = 0;
 
     const missedSha = commitAt(repo, 'missed hook', new Date());
+    fs.writeFileSync(path.join(repo, 'draft.txt'), 'stash-only draft\n');
+    git(repo, ['stash', 'push', '--include-untracked']);
     await tick(config, new Map());
 
     expect(activities.map(event => event.data.commitSha)).toEqual([missedSha]);
     expect(loadConfig().clones[0].historyHeads).toContain(missedSha);
     expect(loadConfig().clones[0].headSha).toBe(missedSha);
+
+    activities.length = 0;
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 25 * 60 * 60_000);
+    await tick(loadConfig(), new Map());
+    expect(activities).toEqual([]);
     fs.rmSync(temp, {recursive: true, force: true});
   }, 15_000);
 });
