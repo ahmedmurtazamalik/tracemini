@@ -405,6 +405,8 @@ export class DB {
         await this.query(migration.sql);
         await this.query('INSERT INTO schema_migrations(version,name,checksum) VALUES($1,$2,$3)', [migration.version, migration.name, checksum]);
       }
+      // Migration 21 and this repair originally committed in the same transaction.
+      if (applied.has(21)) return;
       const observations = await this.prepare(`SELECT DISTINCT e.id,e.agent_id,e.type,e.occurred_at,e.data,c.local_key,c.repository_fingerprint
         FROM activity_events e JOIN activity_event_repositories aer ON aer.event_id=e.id
         JOIN repository_candidates c ON c.repository_id=aer.repository_id

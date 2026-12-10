@@ -177,8 +177,8 @@ export async function traceRepository(config: Config, repoPath: string, workspac
     assertIdentity();
     const existing = config.clones.find(clone => clone.path === info.path && clone.workspaceId === workspaceId && clone.repositoryId === repository.id);
     const currentHistoryHeads = historyHeads(info.path);
-    const incrementalHistory = existing?.historyHeads?.length ? commitHistoryAfterHeads(info.path, existing.historyHeads) : undefined;
-    const history = incrementalHistory ?? commitHistory(info.path, new Date(Date.parse(scanStartedAt) - 90 * 24 * 60 * 60_000).toISOString(), scanStartedAt);
+    const incrementalHistory = existing?.historyHeads?.length ? commitHistoryAfterHeads(info.path, existing.historyHeads, currentHistoryHeads) : undefined;
+    const history = incrementalHistory ?? commitHistory(info.path, new Date(Date.parse(scanStartedAt) - 90 * 24 * 60 * 60_000).toISOString(), scanStartedAt, currentHistoryHeads);
     for (const data of history) {
       await retrySelectionRequest(() => {
         assertIdentity();
@@ -710,8 +710,8 @@ export async function tick(config: Config, indexState: Map<string, {mtime: numbe
       const afterReadFingerprint = repositoryFingerprint(clone.path);
       if (afterReadFingerprint !== beforeReadFingerprint) throw new Error('repository identity changed');
       if (clone.historyHeads?.length) {
-        const commits = commitHistoryAfterHeads(clone.path, clone.historyHeads) || [];
         const currentHeads = historyHeads(clone.path);
+        const commits = commitHistoryAfterHeads(clone.path, clone.historyHeads, currentHeads) || [];
         for (const data of commits) {
           if (!enqueue(config, {eventKey: commitEventKey(config.agentId, afterReadFingerprint, data.commitSha), workspaceId: clone.workspaceId, repositoryId: clone.repositoryId, localKey: clone.path, identityFingerprint: afterReadFingerprint, type: 'commit', occurredAt: data.commitTimestamp, data: {...data, importedFromHistory: true}, attempts: 0, nextAttempt: 0})) {
             throw new Error('repository commit recovery could not be queued');
